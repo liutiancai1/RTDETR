@@ -1,0 +1,38 @@
+# Python caches
+__pycache__/
+*.py[cod]
+*.pyo
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.ipynb_checkpoints/
+
+# Local environments
+.env
+.venv/
+venv/
+env/
+
+# Training outputs and checkpoints
+output/
+runs/
+wandb/
+*.log
+*.pth
+*.pt
+*.ckpt
+*.onnx
+*.engine
+
+# Datasets and large local assets at repository root
+/dataset/
+/datasets/
+/data/
+/weights/
+/checkpoints/
+
+# OS and editor noise
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
