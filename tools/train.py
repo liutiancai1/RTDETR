@@ -15,18 +15,21 @@ def main(args, ) -> None:
     '''main
     '''
     dist.init_distributed()
-    if args.seed is not None:
-        dist.set_seed(args.seed)
+    dist.set_seed(args.seed, deterministic=args.deterministic)
 
     assert not all([args.tuning, args.resume]), \
         'Only support from_scrach or resume or tuning at one time'
 
-    cfg = YAMLConfig(
-        args.config,
-        resume=args.resume, 
+    cfg_kwargs = dict(
+        resume=args.resume,
         use_amp=args.amp,
-        tuning=args.tuning
+        tuning=args.tuning,
+        save_predictions=args.save_predictions,
     )
+    if args.output_dir:
+        cfg_kwargs['output_dir'] = args.output_dir
+
+    cfg = YAMLConfig(args.config, **cfg_kwargs)
 
     solver = TASKS[cfg.yaml_cfg['task']](cfg)
     
@@ -44,7 +47,13 @@ if __name__ == '__main__':
     parser.add_argument('--tuning', '-t', type=str, )
     parser.add_argument('--test-only', action='store_true', default=False,)
     parser.add_argument('--amp', action='store_true', default=False,)
-    parser.add_argument('--seed', type=int, help='seed',)
+    parser.add_argument('--output-dir', type=str,
+                        help='override output_dir from config file',)
+    parser.add_argument('--save-predictions', action='store_true', default=False,
+                        help='save COCO-format bbox predictions during evaluation',)
+    parser.add_argument('--seed', type=int, default=42, help='seed, default: 42',)
+    parser.add_argument('--deterministic', action='store_true', default=False,
+                        help='enable deterministic cudnn behavior for reproducibility',)
     args = parser.parse_args()
 
     main(args)

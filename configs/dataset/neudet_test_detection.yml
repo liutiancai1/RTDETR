@@ -1,0 +1,19 @@
+task: detection
+
+num_classes: 6
+remap_mscoco_category: False
+
+val_dataloader:
+  type: DataLoader
+  dataset:
+    type: CocoDetection
+    img_folder: ../NEU-DET-COCO-811/test2017/
+    ann_file: ../NEU-DET-COCO-811/annotations/instances_test2017.json
+    transforms:
+      type: Compose
+      ops: ~
+
+  shuffle: False
+  batch_size: 8
+  num_workers: 4
+  drop_last: False

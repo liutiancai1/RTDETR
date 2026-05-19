@@ -6,6 +6,7 @@ reference
 by lyuwenyu
 """
 
+import os
 import random
 import numpy as np 
 
@@ -18,6 +19,9 @@ from torch.nn.parallel import DistributedDataParallel as DDP
 
 from torch.utils.data import DistributedSampler
 from torch.utils.data.dataloader import DataLoader
+
+
+_GLOBAL_SEED = None
 
 
 def init_distributed():
@@ -110,7 +114,9 @@ def warp_loader(loader, shuffle=False):
                             drop_last=loader.drop_last, 
                             collate_fn=loader.collate_fn, 
                             pin_memory=loader.pin_memory,
-                            num_workers=loader.num_workers, )
+                            num_workers=loader.num_workers,
+                            worker_init_fn=getattr(loader, 'worker_init_fn', None),
+                            generator=getattr(loader, 'generator', None), )
     return loader
 
 
@@ -180,10 +186,43 @@ def sync_time():
 
 
 
-def set_seed(seed):
+def get_seed(default=None):
+    return _GLOBAL_SEED if _GLOBAL_SEED is not None else default
+
+
+def seed_worker(worker_id):
+    worker_seed = torch.initial_seed() % 2**32
+    np.random.seed(worker_seed)
+    random.seed(worker_seed)
+    torch.manual_seed(worker_seed)
+
+
+def seeded_generator(seed=None):
+    seed = get_seed() if seed is None else seed
+    if seed is None:
+        return None
+
+    generator = torch.Generator()
+    generator.manual_seed(int(seed))
+    return generator
+
+
+def set_seed(seed, deterministic=False):
     # fix the seed for reproducibility
+    global _GLOBAL_SEED
+    seed = int(seed)
+    _GLOBAL_SEED = seed
+
+    os.environ['PYTHONHASHSEED'] = str(seed)
     torch.manual_seed(seed)
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed(seed)
+        torch.cuda.manual_seed_all(seed)
+
     np.random.seed(seed)
     random.seed(seed)
 
+    if torch.backends.cudnn.is_available():
+        torch.backends.cudnn.benchmark = False
+        torch.backends.cudnn.deterministic = bool(deterministic)
 

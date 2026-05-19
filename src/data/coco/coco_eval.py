@@ -6,9 +6,11 @@ Mostly copy-paste from https://github.com/pytorch/vision/blob/edfd5a7/references
 The difference is that there is less copy-pasting from pycocotools
 in the end of the file, as python3 can suppress prints with contextlib
 """
+import json
 import os
 import contextlib
 import copy
+from pathlib import Path
 import numpy as np
 import torch
 
@@ -35,6 +37,7 @@ class CocoEvaluator(object):
 
         self.img_ids = []
         self.eval_imgs = {k: [] for k in iou_types}
+        self.coco_results = {k: [] for k in iou_types}
 
     def update(self, predictions):
         img_ids = list(np.unique(list(predictions.keys())))
@@ -42,6 +45,7 @@ class CocoEvaluator(object):
 
         for iou_type in self.iou_types:
             results = self.prepare(predictions, iou_type)
+            self.coco_results[iou_type].extend(results)
 
             # suppress pycocotools prints
             with open(os.devnull, 'w') as devnull:
@@ -59,6 +63,8 @@ class CocoEvaluator(object):
         for iou_type in self.iou_types:
             self.eval_imgs[iou_type] = np.concatenate(self.eval_imgs[iou_type], 2)
             create_common_coco_eval(self.coco_eval[iou_type], self.img_ids, self.eval_imgs[iou_type])
+            gathered_results = dist.all_gather(self.coco_results[iou_type])
+            self.coco_results[iou_type] = [item for results in gathered_results for item in results]
 
     def accumulate(self):
         for coco_eval in self.coco_eval.values():
@@ -68,6 +74,96 @@ class CocoEvaluator(object):
         for iou_type, coco_eval in self.coco_eval.items():
             print("IoU metric: {}".format(iou_type))
             coco_eval.summarize()
+
+    @staticmethod
+    def _mean_valid(values):
+        values = values[values > -1]
+        if values.size == 0:
+            return None
+        return float(np.mean(values))
+
+    @staticmethod
+    def _find_value_index(values, target, default=-1):
+        matches = np.where(np.isclose(values, target))[0]
+        if len(matches) == 0:
+            return default
+        return int(matches[0])
+
+    def get_per_class_metrics(self, iou_type="bbox", area="all", max_dets=100):
+        if iou_type not in self.coco_eval:
+            return []
+
+        coco_eval = self.coco_eval[iou_type]
+        if not getattr(coco_eval, "eval", None) or "precision" not in coco_eval.eval:
+            return []
+
+        precision = coco_eval.eval["precision"]
+        recall = coco_eval.eval["recall"]
+        params = coco_eval.params
+
+        area_idx = params.areaRngLbl.index(area) if area in params.areaRngLbl else 0
+        max_det_idx = self._find_value_index(np.array(params.maxDets), max_dets, default=len(params.maxDets) - 1)
+        iou50_idx = self._find_value_index(params.iouThrs, 0.50, default=0)
+        iou75_idx = self._find_value_index(params.iouThrs, 0.75, default=0)
+
+        metrics = []
+        for class_idx, category_id in enumerate(params.catIds):
+            category = self.coco_gt.cats.get(category_id, {})
+            category_name = category.get("name", str(category_id))
+
+            ap = self._mean_valid(precision[:, :, class_idx, area_idx, max_det_idx])
+            ap50 = self._mean_valid(precision[iou50_idx, :, class_idx, area_idx, max_det_idx])
+            ap75 = self._mean_valid(precision[iou75_idx, :, class_idx, area_idx, max_det_idx])
+            ar100 = self._mean_valid(recall[:, class_idx, area_idx, max_det_idx])
+
+            metrics.append({
+                "category_id": int(category_id),
+                "category": category_name,
+                "ap": ap,
+                "ap50": ap50,
+                "ap75": ap75,
+                "ar100": ar100,
+            })
+
+        return metrics
+
+    def summarize_per_class(self, iou_type="bbox"):
+        metrics = self.get_per_class_metrics(iou_type=iou_type)
+        if not metrics:
+            return []
+
+        def fmt(value):
+            return "nan" if value is None else f"{value:.3f}"
+
+        print(f"Per-category {iou_type} metrics:")
+        print(" category              AP     AP50    AP75    AR100")
+        for item in metrics:
+            print(
+                f" {item['category']:<18} "
+                f"{fmt(item['ap']):>6} "
+                f"{fmt(item['ap50']):>7} "
+                f"{fmt(item['ap75']):>7} "
+                f"{fmt(item['ar100']):>8}"
+            )
+        return metrics
+
+    def save_predictions(self, output_dir, iou_type="bbox", filename=None):
+        if output_dir is None or not dist.is_main_process():
+            return None
+
+        filename = filename or f"{iou_type}_predictions.json"
+        output_path = Path(output_dir) / filename
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+
+        results = sorted(
+            self.coco_results.get(iou_type, []),
+            key=lambda item: (item.get("image_id", -1), item.get("category_id", -1), -item.get("score", 0.0))
+        )
+        with output_path.open("w", encoding="utf-8") as f:
+            json.dump(results, f)
+
+        print(f"Saved {iou_type} predictions: {output_path}")
+        return output_path
 
     def prepare(self, predictions, iou_type):
         if iou_type == "bbox":
@@ -266,4 +362,3 @@ def evaluate(self):
 #################################################################
 # end of straight copy from pycocotools, just removing the prints
 #################################################################
-

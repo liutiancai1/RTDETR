@@ -7,8 +7,8 @@ train_dataloader:
   type: DataLoader
   dataset:
     type: CocoDetection
-    img_folder: ./dataset/NEU-DET-COCO-721/train2017/
-    ann_file: ./dataset/NEU-DET-COCO-721/annotations/instances_train2017.json
+    img_folder: ../NEU-DET-COCO-811/train2017/
+    ann_file: ../NEU-DET-COCO-811/annotations/instances_train2017.json
     transforms:
       type: Compose
       ops: ~
@@ -22,8 +22,8 @@ val_dataloader:
   type: DataLoader
   dataset:
     type: CocoDetection
-    img_folder: ./dataset/NEU-DET-COCO-721/val2017/
-    ann_file: ./dataset/NEU-DET-COCO-721/annotations/instances_val2017.json
+    img_folder: ../NEU-DET-COCO-811/val2017/
+    ann_file: ../NEU-DET-COCO-811/annotations/instances_val2017.json
     transforms:
       type: Compose
       ops: ~

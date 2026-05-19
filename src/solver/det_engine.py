@@ -90,7 +90,8 @@ def train_one_epoch(model: torch.nn.Module, criterion: torch.nn.Module,
 
 
 @torch.no_grad()
-def evaluate(model: torch.nn.Module, criterion: torch.nn.Module, postprocessors, data_loader, base_ds, device, output_dir):
+def evaluate(model: torch.nn.Module, criterion: torch.nn.Module, postprocessors, data_loader,
+             base_ds, device, output_dir, save_predictions=False, print_per_class=False):
     model.eval()
     criterion.eval()
 
@@ -166,6 +167,11 @@ def evaluate(model: torch.nn.Module, criterion: torch.nn.Module, postprocessors,
     if coco_evaluator is not None:
         coco_evaluator.accumulate()
         coco_evaluator.summarize()
+        if 'bbox' in iou_types:
+            if print_per_class:
+                coco_evaluator.summarize_per_class('bbox')
+            if save_predictions:
+                coco_evaluator.save_predictions(output_dir, 'bbox')
 
     # panoptic_res = None
     # if panoptic_evaluator is not None:
@@ -176,6 +182,7 @@ def evaluate(model: torch.nn.Module, criterion: torch.nn.Module, postprocessors,
     if coco_evaluator is not None:
         if 'bbox' in iou_types:
             stats['coco_eval_bbox'] = coco_evaluator.coco_eval['bbox'].stats.tolist()
+            stats['coco_eval_bbox_per_class'] = coco_evaluator.get_per_class_metrics('bbox')
         if 'segm' in iou_types:
             stats['coco_eval_masks'] = coco_evaluator.coco_eval['segm'].stats.tolist()
             
@@ -185,6 +192,4 @@ def evaluate(model: torch.nn.Module, criterion: torch.nn.Module, postprocessors,
     #     stats['PQ_st'] = panoptic_res["Stuff"]
 
     return stats, coco_evaluator
-
-
 

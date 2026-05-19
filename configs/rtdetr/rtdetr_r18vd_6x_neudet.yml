@@ -9,7 +9,13 @@ __include__: [
 
 output_dir: ./output/rtdetr_r18vd_6x_neudet
 epoches: 300
-checkpoint_step: 50
+checkpoint_step: 100
+
+train_dataloader:
+  batch_size: 8
+
+val_dataloader:
+  batch_size: 16
 
 PResNet:
   depth: 18

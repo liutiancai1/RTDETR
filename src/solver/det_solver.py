@@ -4,6 +4,7 @@ by lyuwenyu
 import time 
 import json
 import datetime
+import numbers
 
 import torch 
 
@@ -15,6 +16,14 @@ from .det_engine import train_one_epoch, evaluate
 
 
 class DetSolver(BaseSolver):
+
+    @staticmethod
+    def _first_scalar_metric(value):
+        if isinstance(value, numbers.Number):
+            return float(value)
+        if isinstance(value, (list, tuple)) and value and isinstance(value[0], numbers.Number):
+            return float(value[0])
+        return None
     
     def fit(self, ):
         print("Start training")
@@ -28,6 +37,8 @@ class DetSolver(BaseSolver):
         base_ds = get_coco_api_from_dataset(self.val_dataloader.dataset)
         # best_stat = {'coco_eval_bbox': 0, 'coco_eval_masks': 0, 'epoch': -1, }
         best_stat = {'epoch': -1, }
+        best_metric = float('-inf')
+        best_metric_key = 'coco_eval_bbox'
 
         start_time = time.time()
         for epoch in range(self.last_epoch + 1, args.epoches):
@@ -53,14 +64,24 @@ class DetSolver(BaseSolver):
                 module, self.criterion, self.postprocessor, self.val_dataloader, base_ds, self.device, self.output_dir
             )
 
-            # TODO 
-            for k in test_stats.keys():
-                if k in best_stat:
-                    best_stat['epoch'] = epoch if test_stats[k][0] > best_stat[k] else best_stat['epoch']
-                    best_stat[k] = max(best_stat[k], test_stats[k][0])
-                else:
-                    best_stat['epoch'] = epoch
-                    best_stat[k] = test_stats[k][0]
+            metric_key = best_metric_key if best_metric_key in test_stats else next(iter(test_stats))
+            metric_score = self._first_scalar_metric(test_stats[metric_key])
+            if metric_score is None:
+                raise ValueError(f'Cannot select best checkpoint from non-scalar metric: {metric_key}')
+
+            for k, v in test_stats.items():
+                score = self._first_scalar_metric(v)
+                if score is None:
+                    continue
+                if k not in best_stat or score > best_stat[k]:
+                    best_stat[k] = score
+
+            if metric_score > best_metric:
+                best_metric = metric_score
+                best_stat['epoch'] = epoch
+                if self.output_dir:
+                    dist.save_on_master(self.state_dict(epoch), self.output_dir / 'best.pth')
+                print(f'best checkpoint saved: epoch={epoch}, {metric_key}={metric_score:.6f}')
             print('best_stat: ', best_stat)
 
 
@@ -96,7 +117,9 @@ class DetSolver(BaseSolver):
         
         module = self.ema.module if self.ema else self.model
         test_stats, coco_evaluator = evaluate(module, self.criterion, self.postprocessor,
-                self.val_dataloader, base_ds, self.device, self.output_dir)
+                self.val_dataloader, base_ds, self.device, self.output_dir,
+                save_predictions=getattr(self.cfg, 'save_predictions', False),
+                print_per_class=True)
                 
         if self.output_dir:
             dist.save_on_master(coco_evaluator.coco_eval["bbox"].eval, self.output_dir / "eval.pth")

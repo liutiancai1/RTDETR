@@ -29,6 +29,7 @@ class YAMLConfig(BaseConfig):
         self.tuning = cfg.get('tuning', '')
         self.sync_bn = cfg.get('sync_bn', False)
         self.output_dir = cfg.get('output_dir', None)
+        self.save_predictions = cfg.get('save_predictions', False)
         
         self.use_ema = cfg.get('use_ema', False)
         self.use_amp = cfg.get('use_amp', False)
