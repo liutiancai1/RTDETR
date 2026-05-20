@@ -112,6 +112,36 @@ class CSPRepLayer(nn.Module):
         return self.conv3(x_1 + x_2)
 
 
+class DefectAwareFrequencyFusion(nn.Module):
+    def __init__(self, channels, enabled=False, alpha_init=0.0):
+        super().__init__()
+        self.enabled = enabled
+        self.alpha = nn.Parameter(torch.tensor(float(alpha_init)))
+        self.blur = nn.AvgPool2d(kernel_size=3, stride=1, padding=1, count_include_pad=False)
+
+        if enabled:
+            self.detail_proj = nn.Sequential(
+                nn.Conv2d(channels, channels, kernel_size=3, stride=1, padding=1, groups=channels, bias=False),
+                nn.BatchNorm2d(channels),
+            )
+            self.gate = nn.Sequential(
+                nn.Conv2d(channels, channels, kernel_size=1, stride=1, padding=0, bias=True),
+                nn.Sigmoid(),
+            )
+        else:
+            self.detail_proj = nn.Identity()
+            self.gate = nn.Identity()
+
+    def forward(self, feat_low, feat_high):
+        if not self.enabled:
+            return feat_low
+
+        detail = feat_low - self.blur(feat_low)
+        detail = self.detail_proj(detail)
+        gate = self.gate(feat_high)
+        return feat_low + self.alpha * gate * detail
+
+
 # transformer
 class TransformerEncoderLayer(nn.Module):
     def __init__(self,
@@ -195,7 +225,10 @@ class HybridEncoder(nn.Module):
                  expansion=1.0,
                  depth_mult=1.0,
                  act='silu',
-                 eval_spatial_size=None):
+                 eval_spatial_size=None,
+                 defect_frequency_fusion=False,
+                 dff_levels=None,
+                 dff_alpha_init=0.0):
         super().__init__()
         self.in_channels = in_channels
         self.feat_strides = feat_strides
@@ -204,6 +237,8 @@ class HybridEncoder(nn.Module):
         self.num_encoder_layers = num_encoder_layers
         self.pe_temperature = pe_temperature
         self.eval_spatial_size = eval_spatial_size
+        self.defect_frequency_fusion = defect_frequency_fusion
+        self.dff_levels = set(range(len(in_channels) - 1)) if dff_levels is None else set(dff_levels)
 
         self.out_channels = [hidden_dim for _ in range(len(in_channels))]
         self.out_strides = feat_strides
@@ -233,8 +268,17 @@ class HybridEncoder(nn.Module):
         # top-down fpn
         self.lateral_convs = nn.ModuleList()
         self.fpn_blocks = nn.ModuleList()
+        self.dff_blocks = nn.ModuleList()
         for _ in range(len(in_channels) - 1, 0, -1):
+            low_level = _ - 1
             self.lateral_convs.append(ConvNormLayer(hidden_dim, hidden_dim, 1, 1, act=act))
+            self.dff_blocks.append(
+                DefectAwareFrequencyFusion(
+                    hidden_dim,
+                    enabled=defect_frequency_fusion and low_level in self.dff_levels,
+                    alpha_init=dff_alpha_init,
+                )
+            )
             self.fpn_blocks.append(
                 CSPRepLayer(hidden_dim * 2, hidden_dim, round(3 * depth_mult), act=act, expansion=expansion)
             )
@@ -305,10 +349,12 @@ class HybridEncoder(nn.Module):
         for idx in range(len(self.in_channels) - 1, 0, -1):
             feat_high = inner_outs[0]
             feat_low = proj_feats[idx - 1]
-            feat_high = self.lateral_convs[len(self.in_channels) - 1 - idx](feat_high)
+            block_idx = len(self.in_channels) - 1 - idx
+            feat_high = self.lateral_convs[block_idx](feat_high)
             inner_outs[0] = feat_high
             upsample_feat = F.interpolate(feat_high, scale_factor=2., mode='nearest')
-            inner_out = self.fpn_blocks[len(self.in_channels)-1-idx](torch.concat([upsample_feat, feat_low], dim=1))
+            feat_low = self.dff_blocks[block_idx](feat_low, upsample_feat)
+            inner_out = self.fpn_blocks[block_idx](torch.concat([upsample_feat, feat_low], dim=1))
             inner_outs.insert(0, inner_out)
 
         outs = [inner_outs[0]]

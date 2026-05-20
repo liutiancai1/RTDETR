@@ -1,0 +1,10 @@
+__include__: [
+  './rtdetr_r18vd_6x_neudet.yml',
+]
+
+output_dir: ./output/rtdetr_r18vd_6x_neudet_dff_p3
+
+HybridEncoder:
+  defect_frequency_fusion: True
+  dff_levels: [0]
+  dff_alpha_init: 0.0
