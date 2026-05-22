@@ -112,6 +112,28 @@ class CSPRepLayer(nn.Module):
         return self.conv3(x_1 + x_2)
 
 
+class TextureBoundaryEnhancer(nn.Module):
+    def __init__(self, channels, act='silu'):
+        super().__init__()
+        self.local = ConvNormLayer(channels, channels, 3, 1, act=act)
+        self.context = nn.Sequential(
+            nn.Conv2d(channels, channels, 3, padding=2, dilation=2, groups=channels, bias=False),
+            nn.BatchNorm2d(channels),
+            get_activation(act),
+            nn.Conv2d(channels, channels, 1, bias=False),
+            nn.BatchNorm2d(channels),
+        )
+        self.gate = nn.Sequential(
+            nn.AdaptiveAvgPool2d(1),
+            nn.Conv2d(channels, channels, 1),
+            nn.Sigmoid(),
+        )
+
+    def forward(self, x):
+        detail = self.local(x) + self.context(x)
+        return x + detail * self.gate(detail)
+
+
 # transformer
 class TransformerEncoderLayer(nn.Module):
     def __init__(self,
@@ -195,7 +217,9 @@ class HybridEncoder(nn.Module):
                  expansion=1.0,
                  depth_mult=1.0,
                  act='silu',
-                 eval_spatial_size=None):
+                 eval_spatial_size=None,
+                 use_texture_enhance=False,
+                 texture_enhance_levels=None):
         super().__init__()
         self.in_channels = in_channels
         self.feat_strides = feat_strides
@@ -204,6 +228,10 @@ class HybridEncoder(nn.Module):
         self.num_encoder_layers = num_encoder_layers
         self.pe_temperature = pe_temperature
         self.eval_spatial_size = eval_spatial_size
+        self.use_texture_enhance = use_texture_enhance
+        if texture_enhance_levels is None:
+            texture_enhance_levels = [0, 1]
+        self.texture_enhance_levels = set(texture_enhance_levels)
 
         self.out_channels = [hidden_dim for _ in range(len(in_channels))]
         self.out_strides = feat_strides
@@ -249,6 +277,17 @@ class HybridEncoder(nn.Module):
             self.pan_blocks.append(
                 CSPRepLayer(hidden_dim * 2, hidden_dim, round(3 * depth_mult), act=act, expansion=expansion)
             )
+
+        if self.use_texture_enhance:
+            self.texture_enhancers = nn.ModuleList([
+                TextureBoundaryEnhancer(hidden_dim, act=act)
+                if i in self.texture_enhance_levels else nn.Identity()
+                for i in range(len(in_channels))
+            ])
+        else:
+            self.texture_enhancers = nn.ModuleList([
+                nn.Identity() for _ in range(len(in_channels))
+            ])
 
         self._reset_parameters()
 
@@ -318,5 +357,7 @@ class HybridEncoder(nn.Module):
             downsample_feat = self.downsample_convs[idx](feat_low)
             out = self.pan_blocks[idx](torch.concat([downsample_feat, feat_high], dim=1))
             outs.append(out)
+
+        outs = [enhancer(out) for enhancer, out in zip(self.texture_enhancers, outs)]
 
         return outs

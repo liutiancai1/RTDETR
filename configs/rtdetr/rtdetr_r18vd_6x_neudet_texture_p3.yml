@@ -1,0 +1,21 @@
+__include__: [
+  './rtdetr_r18vd_6x_neudet.yml',
+]
+
+
+output_dir: ./output/rtdetr_r18vd_6x_neudet_texture_p3
+
+HybridEncoder:
+  use_texture_enhance: True
+  texture_enhance_levels: [0]
+
+RTDETRTransformer:
+  use_dense_aux: False
+
+SetCriterion:
+  weight_dict: {
+    loss_vfl: 1,
+    loss_bbox: 5,
+    loss_giou: 2,
+  }
+  losses: ['vfl', 'boxes', ]
