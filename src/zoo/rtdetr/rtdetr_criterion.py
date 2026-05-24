@@ -135,6 +135,23 @@ class SetCriterion(nn.Module):
         loss = loss.mean(1).sum() * src_logits.shape[1] / num_boxes
         return {'loss_vfl': loss}
 
+    def loss_quality(self, outputs, targets, indices, num_boxes):
+        assert 'pred_quality' in outputs
+        assert 'pred_boxes' in outputs
+        idx = self._get_src_permutation_idx(indices)
+        if len(idx[0]) == 0:
+            return {'loss_quality': outputs['pred_quality'].sum() * 0.0}
+
+        src_quality = outputs['pred_quality'][idx].squeeze(-1)
+        src_boxes = outputs['pred_boxes'][idx]
+        target_boxes = torch.cat([t['boxes'][i] for t, (_, i) in zip(targets, indices)], dim=0)
+        ious, _ = box_iou(box_cxcywh_to_xyxy(src_boxes), box_cxcywh_to_xyxy(target_boxes))
+        target_quality = torch.diag(ious).detach().to(src_quality.dtype)
+
+        loss_quality = F.binary_cross_entropy_with_logits(
+            src_quality, target_quality, reduction='sum') / num_boxes
+        return {'loss_quality': loss_quality}
+
     @torch.no_grad()
     def loss_cardinality(self, outputs, targets, indices, num_boxes):
         """ Compute the cardinality error, ie the absolute error in the number of predicted non-empty boxes
@@ -211,6 +228,16 @@ class SetCriterion(nn.Module):
         tgt_idx = torch.cat([tgt for (_, tgt) in indices])
         return batch_idx, tgt_idx
 
+    @staticmethod
+    def _has_pred_quality(outputs):
+        if 'pred_quality' in outputs:
+            return True
+        for key in ('aux_outputs', 'dn_aux_outputs'):
+            for aux_outputs in outputs.get(key, []):
+                if 'pred_quality' in aux_outputs:
+                    return True
+        return False
+
     def get_loss(self, loss, outputs, targets, indices, num_boxes, **kwargs):
         loss_map = {
             'labels': self.loss_labels,
@@ -221,6 +248,7 @@ class SetCriterion(nn.Module):
             'bce': self.loss_labels_bce,
             'focal': self.loss_labels_focal,
             'vfl': self.loss_labels_vfl,
+            'quality': self.loss_quality,
         }
         assert loss in loss_map, f'do you really want to compute {loss} loss?'
         return loss_map[loss](outputs, targets, indices, num_boxes, **kwargs)
@@ -233,6 +261,11 @@ class SetCriterion(nn.Module):
                       The expected keys in each dict depends on the losses applied, see each loss' doc
         """
         outputs_without_aux = {k: v for k, v in outputs.items() if 'aux' not in k}
+
+        if 'quality' in self.losses and not self._has_pred_quality(outputs):
+            raise ValueError(
+                "losses includes 'quality' but outputs do not contain pred_quality. "
+                "Enable RTDETRTransformer.use_quality_query_selection or remove the quality loss.")
 
         # Retrieve the matching between the outputs of the last layer and the targets
         indices = self.matcher(outputs_without_aux, targets)
@@ -247,6 +280,8 @@ class SetCriterion(nn.Module):
         # Compute all the requested losses
         losses = {}
         for loss in self.losses:
+            if loss == 'quality' and 'pred_quality' not in outputs:
+                continue
             l_dict = self.get_loss(loss, outputs, targets, indices, num_boxes)
             l_dict = {k: l_dict[k] * self.weight_dict[k] for k in l_dict if k in self.weight_dict}
             losses.update(l_dict)
@@ -258,6 +293,8 @@ class SetCriterion(nn.Module):
                 for loss in self.losses:
                     if loss == 'masks':
                         # Intermediate masks losses are too costly to compute, we ignore them.
+                        continue
+                    if loss == 'quality' and 'pred_quality' not in aux_outputs:
                         continue
                     kwargs = {}
                     if loss == 'labels':
@@ -280,6 +317,8 @@ class SetCriterion(nn.Module):
                 for loss in self.losses:
                     if loss == 'masks':
                         # Intermediate masks losses are too costly to compute, we ignore them.
+                        continue
+                    if loss == 'quality' and 'pred_quality' not in aux_outputs:
                         continue
                     kwargs = {}
                     if loss == 'labels':
@@ -335,7 +374,5 @@ def accuracy(output, target, topk=(1,)):
         correct_k = correct[:k].view(-1).float().sum(0)
         res.append(correct_k.mul_(100.0 / batch_size))
     return res
-
-
 
 

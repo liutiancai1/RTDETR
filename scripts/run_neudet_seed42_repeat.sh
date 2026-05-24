@@ -7,6 +7,7 @@ SEED="${SEED:-42}"
 REPEATS="${REPEATS:-3}"
 GPU="${GPU:-0}"
 PYTHON_BIN="${PYTHON_BIN:-python}"
+read -r -a python_cmd <<< "${PYTHON_BIN}"
 
 RUN_ROOT="${RUN_ROOT:-output/neudet811_seed42_repeat}"
 DETERMINISTIC="${DETERMINISTIC:-1}"
@@ -30,7 +31,7 @@ for run_id in $(seq 1 "${REPEATS}"); do
 
     mkdir -p "${run_output}"
 
-    cmd=("${PYTHON_BIN}" tools/train.py -c "${CONFIG}" --output-dir "${run_output}" --seed "${SEED}")
+    cmd=("${python_cmd[@]}" tools/train.py -c "${CONFIG}" --output-dir "${run_output}" --seed "${SEED}")
 
     if [[ "${DETERMINISTIC}" == "1" ]]; then
         cmd+=(--deterministic)
@@ -65,7 +66,7 @@ for run_id in $(seq 1 "${REPEATS}"); do
             exit 1
         fi
 
-        test_cmd=("${PYTHON_BIN}" tools/train.py -c "${TEST_CONFIG}" -r "${test_checkpoint}" --test-only --output-dir "${run_test_output}" --save-predictions --seed "${SEED}")
+        test_cmd=("${python_cmd[@]}" tools/train.py -c "${TEST_CONFIG}" -r "${test_checkpoint}" --test-only --output-dir "${run_test_output}" --save-predictions --seed "${SEED}")
 
         if [[ "${DETERMINISTIC}" == "1" ]]; then
             test_cmd+=(--deterministic)
