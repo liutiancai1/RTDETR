@@ -1,0 +1,22 @@
+__include__: [
+  './rtdetr_r18vd_6x_neudet_texture_p3_test.yml',
+]
+
+
+output_dir: ./output/rtdetr_r18vd_6x_neudet_texture_p3_quality_query_twostage_test
+
+RTDETRTransformer:
+  use_quality_query_selection: True
+  quality_query_power: 0.5
+  quality_query_detach: True
+  quality_query_preselect_num: 600
+
+SetCriterion:
+  weight_dict: {
+    loss_vfl: 1,
+    loss_bbox: 5,
+    loss_giou: 2,
+    loss_quality: 1,
+  }
+  losses: ['vfl', 'boxes', 'quality']
+
