@@ -302,7 +302,10 @@ class RTDETRTransformer(nn.Module):
                  eval_spatial_size=None,
                  eval_idx=-1,
                  eps=1e-2, 
-                 aux_loss=True):
+                 aux_loss=True,
+                 use_quality_prediction=False,
+                 quality_query_power=0.0,
+                 quality_query_detach=True):
 
         super(RTDETRTransformer, self).__init__()
         assert position_embed_type in ['sine', 'learned'], \
@@ -322,6 +325,9 @@ class RTDETRTransformer(nn.Module):
         self.num_decoder_layers = num_decoder_layers
         self.eval_spatial_size = eval_spatial_size
         self.aux_loss = aux_loss
+        self.use_quality_prediction = use_quality_prediction
+        self.quality_query_power = quality_query_power
+        self.quality_query_detach = quality_query_detach
 
         # backbone feature projection
         self._build_input_proj_layer(feat_channels)
@@ -351,6 +357,8 @@ class RTDETRTransformer(nn.Module):
         )
         self.enc_score_head = nn.Linear(hidden_dim, num_classes)
         self.enc_bbox_head = MLP(hidden_dim, hidden_dim, 4, num_layers=3)
+        if self.use_quality_prediction:
+            self.enc_quality_head = nn.Linear(hidden_dim, 1)
 
         # decoder head
         self.dec_score_head = nn.ModuleList([
@@ -374,6 +382,9 @@ class RTDETRTransformer(nn.Module):
         init.constant_(self.enc_score_head.bias, bias)
         init.constant_(self.enc_bbox_head.layers[-1].weight, 0)
         init.constant_(self.enc_bbox_head.layers[-1].bias, 0)
+        if self.use_quality_prediction:
+            init.constant_(self.enc_quality_head.weight, 0)
+            init.constant_(self.enc_quality_head.bias, 0)
 
         for cls_, reg_ in zip(self.dec_score_head, self.dec_bbox_head):
             init.constant_(cls_.bias, bias)
@@ -467,6 +478,16 @@ class RTDETRTransformer(nn.Module):
 
         return anchors, valid_mask
 
+    def _get_encoder_topk_score(self, enc_outputs_class, enc_outputs_quality=None):
+        if not self.use_quality_prediction or self.quality_query_power <= 0:
+            return enc_outputs_class.max(-1).values
+
+        class_score = F.sigmoid(enc_outputs_class).max(-1).values
+        quality_score = F.sigmoid(enc_outputs_quality).squeeze(-1)
+        if self.quality_query_detach:
+            quality_score = quality_score.detach()
+        return class_score * quality_score.clamp(min=1e-6).pow(self.quality_query_power)
+
 
     def _get_decoder_input(self,
                            memory,
@@ -487,8 +508,12 @@ class RTDETRTransformer(nn.Module):
 
         enc_outputs_class = self.enc_score_head(output_memory)
         enc_outputs_coord_unact = self.enc_bbox_head(output_memory) + anchors
+        enc_outputs_quality = None
+        if self.use_quality_prediction:
+            enc_outputs_quality = self.enc_quality_head(output_memory)
 
-        _, topk_ind = torch.topk(enc_outputs_class.max(-1).values, self.num_queries, dim=1)
+        topk_score = self._get_encoder_topk_score(enc_outputs_class, enc_outputs_quality)
+        _, topk_ind = torch.topk(topk_score, self.num_queries, dim=1)
         
         reference_points_unact = enc_outputs_coord_unact.gather(dim=1, \
             index=topk_ind.unsqueeze(-1).repeat(1, 1, enc_outputs_coord_unact.shape[-1]))
@@ -500,6 +525,11 @@ class RTDETRTransformer(nn.Module):
         
         enc_topk_logits = enc_outputs_class.gather(dim=1, \
             index=topk_ind.unsqueeze(-1).repeat(1, 1, enc_outputs_class.shape[-1]))
+        if enc_outputs_quality is not None:
+            enc_topk_quality = enc_outputs_quality.gather(dim=1, \
+                index=topk_ind.unsqueeze(-1).repeat(1, 1, enc_outputs_quality.shape[-1]))
+        else:
+            enc_topk_quality = None
 
         # extract region features
         if self.learnt_init_query:
@@ -512,7 +542,7 @@ class RTDETRTransformer(nn.Module):
         if denoising_class is not None:
             target = torch.concat([denoising_class, target], 1)
 
-        return target, reference_points_unact.detach(), enc_topk_bboxes, enc_topk_logits
+        return target, reference_points_unact.detach(), enc_topk_bboxes, enc_topk_logits, enc_topk_quality
 
 
     def forward(self, feats, targets=None):
@@ -533,7 +563,7 @@ class RTDETRTransformer(nn.Module):
         else:
             denoising_class, denoising_bbox_unact, attn_mask, dn_meta = None, None, None, None
 
-        target, init_ref_points_unact, enc_topk_bboxes, enc_topk_logits = \
+        target, init_ref_points_unact, enc_topk_bboxes, enc_topk_logits, enc_topk_quality = \
             self._get_decoder_input(memory, spatial_shapes, denoising_class, denoising_bbox_unact)
 
         # decoder
@@ -556,7 +586,8 @@ class RTDETRTransformer(nn.Module):
 
         if self.training and self.aux_loss:
             out['aux_outputs'] = self._set_aux_loss(out_logits[:-1], out_bboxes[:-1])
-            out['aux_outputs'].extend(self._set_aux_loss([enc_topk_logits], [enc_topk_bboxes]))
+            out['aux_outputs'].extend(self._set_aux_loss(
+                [enc_topk_logits], [enc_topk_bboxes], [enc_topk_quality]))
             
             if self.training and dn_meta is not None:
                 out['dn_aux_outputs'] = self._set_aux_loss(dn_out_logits, dn_out_bboxes)
@@ -566,9 +597,14 @@ class RTDETRTransformer(nn.Module):
 
 
     @torch.jit.unused
-    def _set_aux_loss(self, outputs_class, outputs_coord):
+    def _set_aux_loss(self, outputs_class, outputs_coord, outputs_quality=None):
         # this is a workaround to make torchscript happy, as torchscript
         # doesn't support dictionary with non-homogeneous values, such
         # as a dict having both a Tensor and a list.
-        return [{'pred_logits': a, 'pred_boxes': b}
-                for a, b in zip(outputs_class, outputs_coord)]
+        aux_outputs = [{'pred_logits': a, 'pred_boxes': b}
+                       for a, b in zip(outputs_class, outputs_coord)]
+        if outputs_quality is not None:
+            for item, quality in zip(aux_outputs, outputs_quality):
+                if quality is not None:
+                    item['pred_quality'] = quality
+        return aux_outputs

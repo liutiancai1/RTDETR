@@ -1,0 +1,11 @@
+__include__: [
+  './rtdetr_r18vd_6x_neudet_texture_p3_quality_aux_test.yml',
+]
+
+
+output_dir: ./output/rtdetr_r18vd_6x_neudet_texture_p3_quality_rank_a05_test
+
+RTDETRTransformer:
+  use_quality_prediction: True
+  quality_query_power: 0.5
+  quality_query_detach: True

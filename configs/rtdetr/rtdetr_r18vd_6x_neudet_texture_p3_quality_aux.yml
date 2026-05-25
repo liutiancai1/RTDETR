@@ -1,0 +1,20 @@
+__include__: [
+  './rtdetr_r18vd_6x_neudet_texture_p3.yml',
+]
+
+
+output_dir: ./output/rtdetr_r18vd_6x_neudet_texture_p3_quality_aux
+
+RTDETRTransformer:
+  use_quality_prediction: True
+  quality_query_power: 0.0
+  quality_query_detach: True
+
+SetCriterion:
+  weight_dict: {
+    loss_vfl: 1,
+    loss_bbox: 5,
+    loss_giou: 2,
+    loss_quality: 0.5,
+  }
+  losses: ['vfl', 'boxes', 'quality']
